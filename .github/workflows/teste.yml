@@ -1,0 +1,65 @@
+name: teste
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  sqlserver:
+    runs-on: ubuntu-latest
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "Apenas_Teste_123!"
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar o ODBC Driver 18
+        run: |
+          . /etc/os-release
+          curl -sSL https://packages.microsoft.com/keys/microsoft.asc | sudo gpg --dearmor --yes -o /usr/share/keyrings/microsoft-prod.gpg
+          curl -sSL "https://packages.microsoft.com/config/ubuntu/$VERSION_ID/prod.list" | sudo tee /etc/apt/sources.list.d/mssql-release.list
+          sudo apt-get update
+          sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18
+      - run: pip install -r requirements.txt
+      - name: Aguardar o SQL Server e carregar o banco de exemplo
+        run: |
+          id="${{ job.services.sqlserver.id }}"
+          sqlcmd() { docker exec -i "$id" /opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -P 'Apenas_Teste_123!' "$@"; }
+          for i in $(seq 1 60); do sqlcmd -Q "SELECT 1" >/dev/null 2>&1 && break; sleep 2; done
+          docker cp sql/banco_exemplo.sql "$id":/tmp/banco.sql
+          sqlcmd -i /tmp/banco.sql
+      - run: python -m unittest discover -s tests -t . -v
+        env:
+          DB_SERVER: localhost
+          DB_PORT: "1433"
+          DB_NAME: lab_macos
+          DB_USER: leitor_mac
+          DB_PASS: "Troque_Esta_Senha_123!"
+
+  macos:
+    # Confere, em um Mac de verdade, os comandos de instalação do README
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar o ODBC Driver 18
+        run: |
+          brew tap microsoft/mssql-release https://github.com/Microsoft/homebrew-mssql-release
+          brew trust --formula microsoft/mssql-release/msodbcsql18 || true
+          HOMEBREW_ACCEPT_EULA=Y brew install msodbcsql18
+      - run: pip install -r requirements.txt
+      - run: python -c "import pyodbc; assert 'ODBC Driver 18 for SQL Server' in pyodbc.drivers()"
+      - run: python -m unittest discover -s tests -t . -v
